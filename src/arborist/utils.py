@@ -2,6 +2,7 @@
 
 import glob
 from pathlib import Path
+import sys
 
 import bpy
 from bpy.types import Context, NodeTree  # type: ignore
@@ -40,6 +41,20 @@ def selected_node_tree(context: Context) -> NodeTree | None:
         and isinstance(candidate := getattr(node, "node_tree", None), NodeTree)
     ]
     return trees[0] if len(trees) == 1 else None
+
+
+def group_trees(tree: NodeTree, *, selected_only: bool = False) -> list[NodeTree]:
+    """The node trees referenced by the group nodes in ``tree``, once each."""
+    trees: list[NodeTree] = []
+    seen: set[int] = set()
+    for node in tree.nodes:
+        if node.type != "GROUP" or (selected_only and not node.select):
+            continue
+        group = getattr(node, "node_tree", None)
+        if isinstance(group, NodeTree) and group.as_pointer() not in seen:
+            seen.add(group.as_pointer())
+            trees.append(group)
+    return trees
 
 
 def open_in_editor(context: Context, tree: NodeTree, *, pin: bool) -> bool:
@@ -142,11 +157,32 @@ def push_node_to_py(
     It saves it there only if no file with the same name is found in subfolders.
     If there is one, use its path instead. This allows organization
     """
+
     from nodebpy.export import to_python
 
+    if p is None:
+        from .props import props as scene_props
+
+        p = scene_props()
+
+    # `lib` is the module the files import each other from, so its parent has
+    # to be importable for `groups="reference"` to find the group classes.
+    parent = str(lib.parent)
+    if parent not in sys.path:
+        sys.path.insert(0, parent)
+
+    written: dict[int, Path] = {}
+
     def push(tree: bpy.types.NodeGroup) -> Path:
+        key = tree.as_pointer()
+        if key in written:
+            return written[key]  # already pushed, or mid-push (a group cycle)
         matches = sorted(lib.rglob(glob.escape(tree.name) + ".py"))
         path = matches[0] if matches else lib / f"{tree.name}.py"
+        written[key] = path
+        # Nested groups get their own files first, so this file can import them.
+        for nested in group_trees(tree):
+            push(nested)
         if path.exists() and not overwrite:
             return path
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -154,17 +190,15 @@ def push_node_to_py(
             tree,
             min_chain_length=p.min_chain_length,
             snapshot_positions=p.snapshot_positions,
-            keep_reroutes=p.snapshot_positions,  # deliberate to suppresses disable_arrange()
+            keep_reroutes=p.keep_reroutes,
             strict=p.strict,
             top_level="class",
-            in_place=not p.selected_tree_only,
+            groups="reference",
+            group_modules=[lib.name],
         )
-        path.write_text(code)
+        path.write_text(code, encoding="utf-8")
         return path
 
-    # Nested groups get their own files first, so each file's imports resolve.
-    for nested in getattr(nodegroup, "node_groups", ()):
-        push(nested)
     return push(nodegroup)
 
 

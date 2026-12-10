@@ -162,27 +162,29 @@ class ARBORIST_OT_push_node_to_py(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
-    def poll(self, context):
-        p = props(context)
-        return p.repository
+    def poll(cls, context):
+        return bool(props(context).repository)
 
     def execute(self, context):
         p = props(context)
-        selected_trees = [
-            n.node_tree
-            for n in context.space_data.edit_tree.nodes
-            if n.type == "GROUP" and n.select
-        ]
-        repo = Path(bpy.path.abspath(p.repository))
+        tree = utils.node_tree(context)
+        groups = utils.group_trees(tree, selected_only=True) if tree else []
+        if not groups:
+            self.report({"WARNING"}, "Select group nodes in a Node Editor to push")
+            return {"CANCELLED"}
 
-        for t in selected_trees:
-            utils.push_node_to_py(t, repo, True, p)
+        lib = Path(bpy.path.abspath(p.repository))
+        try:
+            for group in groups:
+                utils.push_node_to_py(group, lib, overwrite=True, p=p)
+        except Exception as e:
+            self.report({"ERROR"}, f"Push failed: {e}")
+            return {"CANCELLED"}
 
-        pushed_count = len(selected_trees)
-        if pushed_count == 1:
-            self.report({"INFO"}, f"{selected_trees[0].name} pushed")
+        if len(groups) == 1:
+            self.report({"INFO"}, f"{groups[0].name} pushed")
         else:
-            self.report({"INFO"}, f"{pushed_count} pushed trees")
+            self.report({"INFO"}, f"{len(groups)} trees pushed")
         return {"FINISHED"}
 
 
@@ -194,28 +196,34 @@ class ARBORIST_OT_pull_node_from_py(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
-    def poll(self, context):
-        p = props(context)
-        return p.repository
+    def poll(cls, context):
+        return bool(props(context).repository)
 
     def execute(self, context):
         p = props(context)
-        selected_trees = [
-            n.node_tree
-            for n in context.space_data.edit_tree.nodes
-            if n.type == "GROUP" and n.select
-        ]
-        repo = Path(bpy.path.abspath(p.repository))
+        tree = utils.node_tree(context)
+        groups = utils.group_trees(tree, selected_only=True) if tree else []
+        if not groups:
+            self.report({"WARNING"}, "Select group nodes in a Node Editor to pull")
+            return {"CANCELLED"}
 
-        first_name = selected_trees[0].name
-        for t in selected_trees:
-            utils.pull_node_from_py(t, repo, True)
+        lib = Path(bpy.path.abspath(p.repository))
+        # Pulling rebuilds trees by name, which invalidates the structs held by
+        # the other selected nodes, so remember names and look each one up fresh.
+        names = [group.name for group in groups]
+        try:
+            for name in names:
+                group = bpy.data.node_groups.get(name)
+                if group is not None:
+                    utils.pull_node_from_py(group, lib, overwrite=True)
+        except Exception as e:
+            self.report({"ERROR"}, f"Pull failed: {e}")
+            return {"CANCELLED"}
 
-        pushed_count = len(selected_trees)
-        if pushed_count == 1:
-            self.report({"INFO"}, f"{first_name} pulled")
+        if len(names) == 1:
+            self.report({"INFO"}, f"{names[0]} pulled")
         else:
-            self.report({"INFO"}, f"{pushed_count} pullled trees")
+            self.report({"INFO"}, f"{len(names)} trees pulled")
         return {"FINISHED"}
 
 
